@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通学习助手（视频 + AI答题）
 // @namespace    http://tampermonkey.net/
-// @version      2.5.0
+// @version      2.5.1
 // @description  学习通视频自动播放、自动进入下一节，并调用 DeepSeek/豆包网页版自动解析、填写、提交测验
 // @match        https://mooc1.chaoxing.com/mycourse/studentstudy*
 // @match        https://*.chaoxing.com/*
@@ -19,6 +19,7 @@
 
   if (window.__CX_VIDEO_HELPER_LOADED__) return;
   window.__CX_VIDEO_HELPER_LOADED__ = true;
+  console.log("[学习通视频辅助] 已加载 v2.5.1");
 
   const panelId = "cx-video-helper-panel";
   const panelAliveKey = "data-cx-alive";
@@ -1621,20 +1622,7 @@
 
   // 页面上的“任务点已完成”标记（视频/阅读任务完成后出现的绿色提示）
   function taskPointCompletedOnPage() {
-    const docs = getQuizDocuments();
-    const videoDocs = [];
-    for (const doc of docs) {
-      try {
-        if (doc.querySelector("video")) {
-          videoDocs.push(doc);
-        }
-      } catch (error) {
-        // ignore
-      }
-    }
-    const searchDocs = videoDocs.length ? videoDocs : docs;
-
-    for (const doc of searchDocs) {
+    for (const doc of getQuizDocuments()) {
       if (!doc.body) continue;
       const bodyText = doc.body.innerText || "";
       if (
@@ -1647,13 +1635,30 @@
       const nodes = doc.querySelectorAll("span, div, p, em, i, b, strong, label");
       for (const node of nodes) {
         const text = (node.textContent || "").replace(/\s+/g, "");
+        if (!text || text.length > 12) continue;
         if (
-          text === "任务点已完成" ||
-          text === "任务点已全部完成" ||
-          text === "本节任务点已完成"
+          text.includes("任务点已完成") ||
+          text.includes("任务点已全部完成") ||
+          text.includes("本节任务点已完成")
         ) {
           if (isVisibleIn(node)) return true;
         }
+      }
+    }
+    return false;
+  }
+
+  function looksActiveControl(element) {
+    const candidates = new Set([element]);
+    const clickable = element.closest("a, button, li, [role='button']");
+    if (clickable) {
+      candidates.add(clickable);
+    }
+    for (const node of candidates) {
+      const className = String(node.className || "");
+      if (/(^|\s)(active|current|selected|on)(\s|$)/.test(className)) return true;
+      if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-current")) {
+        return true;
       }
     }
     return false;
@@ -1664,34 +1669,90 @@
     for (const doc of getQuizDocuments()) {
       let nodes = [];
       try {
-        nodes = [...doc.querySelectorAll("a, button, [role='button'], li, span, div")];
+        nodes = [...doc.querySelectorAll("a, button, [role='button'], li, span, div, p")];
       } catch (error) {
         continue;
       }
+      let best = null;
       for (const node of nodes) {
         if (!isVisibleIn(node)) continue;
         const text = (node.textContent || "").replace(/\s+/g, "").trim();
-        if (!/^(?:\d+)?(?:章节测验|章节测试)$/.test(text)) continue;
+        if (!text || text.length > 16) continue;
+        if (!text.includes("章节测验") && !text.includes("章节测试")) continue;
         if (looksActiveControl(node)) continue;
-        return node;
+        if (!best || text.length < best.text.length) {
+          best = { node, text };
+        }
+      }
+      if (best) {
+        return best.node.closest("a, button, li, [role='button']") || best.node;
       }
     }
     return null;
   }
 
+  function simulateClick(element) {
+    const view = element.ownerDocument.defaultView || window;
+    const rect = element.getBoundingClientRect();
+    const base = {
+      bubbles: true,
+      cancelable: true,
+      view,
+      clientX: rect.left + Math.max(1, rect.width / 2),
+      clientY: rect.top + Math.max(1, rect.height / 2),
+      button: 0
+    };
+    try {
+      if (view.PointerEvent) {
+        element.dispatchEvent(
+          new view.PointerEvent("pointerdown", { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true })
+        );
+      }
+      element.dispatchEvent(new view.MouseEvent("mousedown", base));
+      if (view.PointerEvent) {
+        element.dispatchEvent(
+          new view.PointerEvent("pointerup", { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true })
+        );
+      }
+      element.dispatchEvent(new view.MouseEvent("mouseup", base));
+      element.dispatchEvent(new view.MouseEvent("click", base));
+    } catch (error) {
+      try {
+        element.click();
+      } catch (err) {
+        // ignore
+      }
+    }
+  }
+
   let lastTaskPointAdvanceAt = 0;
+  let lastCompletionHintAt = 0;
+  let lastMarkerDetectedAt = 0;
 
   function maybeAdvanceCompletedTaskPoint() {
     if (!settings.autoNext) return false;
     if (Date.now() - lastTaskPointAdvanceAt < 8000) return false;
     if (!taskPointCompletedOnPage()) return false;
 
+    if (Date.now() - lastMarkerDetectedAt > 5000) {
+      lastMarkerDetectedAt = Date.now();
+      console.log("[学习通视频辅助] 检测到“任务点已完成”标记");
+    }
+
     const quizEntry = findQuizEntryControl();
     const quizTab = quizEntry ? null : findQuizTabControl();
     const next = quizEntry || quizTab ? null : findNextLessonControl();
     if (next && next.ambiguous) return false;
     const control = quizEntry || quizTab || (next && next.control);
-    if (!control) return false;
+    if (!control) {
+      if (Date.now() - lastCompletionHintAt > 6000) {
+        lastCompletionHintAt = Date.now();
+        console.log(
+          "[学习通视频辅助] 已检测到“任务点已完成”，但没有找到“章节测验”页签或下一节控件"
+        );
+      }
+      return false;
+    }
 
     lastTaskPointAdvanceAt = Date.now();
     aiStoreSet(AI_STORE.completed, null);
@@ -1714,7 +1775,11 @@
       "[学习通视频辅助] 检测到任务点已完成，跳转目标：",
       (control.textContent || "").replace(/\s+/g, " ").trim() || control
     );
-    control.click();
+    if (control === quizEntry || control === quizTab) {
+      simulateClick(control);
+    } else {
+      control.click();
+    }
     return true;
   }
 
