@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通学习助手（视频 + AI答题）
 // @namespace    http://tampermonkey.net/
-// @version      2.4.0
+// @version      2.5.0
 // @description  学习通视频自动播放、自动进入下一节，并调用 DeepSeek/豆包网页版自动解析、填写、提交测验
 // @match        https://mooc1.chaoxing.com/mycourse/studentstudy*
 // @match        https://*.chaoxing.com/*
@@ -1579,31 +1579,139 @@
   }
 
   function maybeAdvanceFromCompletedTask() {
-    if (!settings.autoNext) return;
+    if (!settings.autoNext) return false;
     const completed = aiStoreGet(AI_STORE.completed, null);
-    if (!completed || !completed.at) return;
+    if (!completed || !completed.at) return false;
     if (Date.now() - completed.at > 120000) {
       aiStoreSet(AI_STORE.completed, null);
-      return;
+      return false;
     }
 
     const courseId = currentCourseId();
     if (completed.courseId && courseId && completed.courseId !== courseId) {
-      return;
+      return false;
     }
 
     // 当前页面还有视频没看完时先不切走，等视频结束后由 advanceAfterVideo 处理
     const playingVideo = findVideo();
     if (playingVideo && !playingVideo.ended) {
-      return;
+      return false;
     }
 
     const result = findNextLessonControl();
-    if (result.ambiguous || !result.control) return;
+    if (result.ambiguous || !result.control) return false;
 
     aiStoreSet(AI_STORE.completed, null);
     setStatus("检测到测验已完成，正在进入下一节");
     result.control.click();
+    return true;
+  }
+
+  function looksActiveControl(element) {
+    let node = element;
+    for (let depth = 0; node && depth < 2; depth += 1, node = node.parentElement) {
+      const className = String(node.className || "");
+      if (/(^|\s)(active|current|selected|on)(\s|$)/.test(className)) return true;
+      if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-current")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 页面上的“任务点已完成”标记（视频/阅读任务完成后出现的绿色提示）
+  function taskPointCompletedOnPage() {
+    const docs = getQuizDocuments();
+    const videoDocs = [];
+    for (const doc of docs) {
+      try {
+        if (doc.querySelector("video")) {
+          videoDocs.push(doc);
+        }
+      } catch (error) {
+        // ignore
+      }
+    }
+    const searchDocs = videoDocs.length ? videoDocs : docs;
+
+    for (const doc of searchDocs) {
+      if (!doc.body) continue;
+      const bodyText = doc.body.innerText || "";
+      if (
+        !bodyText.includes("任务点已完成") &&
+        !bodyText.includes("任务点已全部完成") &&
+        !bodyText.includes("本节任务点已完成")
+      ) {
+        continue;
+      }
+      const nodes = doc.querySelectorAll("span, div, p, em, i, b, strong, label");
+      for (const node of nodes) {
+        const text = (node.textContent || "").replace(/\s+/g, "");
+        if (
+          text === "任务点已完成" ||
+          text === "任务点已全部完成" ||
+          text === "本节任务点已完成"
+        ) {
+          if (isVisibleIn(node)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // “1 课程视频 / 2 章节测验”这类任务点页签里的章节测验入口
+  function findQuizTabControl() {
+    for (const doc of getQuizDocuments()) {
+      let nodes = [];
+      try {
+        nodes = [...doc.querySelectorAll("a, button, [role='button'], li, span, div")];
+      } catch (error) {
+        continue;
+      }
+      for (const node of nodes) {
+        if (!isVisibleIn(node)) continue;
+        const text = (node.textContent || "").replace(/\s+/g, "").trim();
+        if (!/^(?:\d+)?(?:章节测验|章节测试)$/.test(text)) continue;
+        if (looksActiveControl(node)) continue;
+        return node;
+      }
+    }
+    return null;
+  }
+
+  let lastTaskPointAdvanceAt = 0;
+
+  function maybeAdvanceCompletedTaskPoint() {
+    if (!settings.autoNext) return false;
+    if (Date.now() - lastTaskPointAdvanceAt < 8000) return false;
+    if (!taskPointCompletedOnPage()) return false;
+
+    const quizEntry = findQuizEntryControl();
+    const quizTab = quizEntry ? null : findQuizTabControl();
+    const next = quizEntry || quizTab ? null : findNextLessonControl();
+    if (next && next.ambiguous) return false;
+    const control = quizEntry || quizTab || (next && next.control);
+    if (!control) return false;
+
+    lastTaskPointAdvanceAt = Date.now();
+    aiStoreSet(AI_STORE.completed, null);
+
+    const video = findVideo();
+    if (video && !video.paused) {
+      try {
+        video.pause();
+      } catch (error) {
+        // ignore
+      }
+    }
+
+    setStatus(
+      quizEntry || quizTab
+        ? "任务点已完成，正在打开章节测验"
+        : "任务点已完成，正在进入下一节"
+    );
+    control.click();
+    return true;
   }
 
   /* ---------------------- 主流程 ---------------------- */
@@ -2947,7 +3055,8 @@
       return;
     }
     quizPanelAutoOpened = false;
-    maybeAdvanceFromCompletedTask();
+    if (maybeAdvanceFromCompletedTask()) return;
+    if (maybeAdvanceCompletedTaskPoint()) return;
 
     const video = findVideo();
     if (video) {
