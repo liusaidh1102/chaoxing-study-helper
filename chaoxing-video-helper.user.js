@@ -1710,6 +1710,10 @@
         ? "任务点已完成，正在打开章节测验"
         : "任务点已完成，正在进入下一节"
     );
+    console.log(
+      "[学习通视频辅助] 检测到任务点已完成，跳转目标：",
+      (control.textContent || "").replace(/\s+/g, " ").trim() || control
+    );
     control.click();
     return true;
   }
