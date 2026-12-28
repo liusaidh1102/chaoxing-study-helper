@@ -84,7 +84,8 @@
 .
 ├── chaoxing-video-helper.user.js   # Tampermonkey 用户脚本
 ├── docs/
-│   └── USAGE.md                    # 详细使用说明与排错
+│   ├── USAGE.md                    # 详细使用说明与排错
+│   └── 附带AI越狱使用.md           # 附带的 AI 越狱原理与提示词说明
 ├── CHANGELOG.md                    # 版本记录
 ├── LICENSE                         # MIT License
 └── README.md
@@ -108,6 +109,14 @@
   - 提交按钮：`提交`、`交卷`、`提交答案` 等文本
   - 下一节：文字 `下一节` 等，兜底 `#prevNextFocusNext`
 - 修改后可直接在 Tampermonkey 中保存，刷新学习通页面生效。
+
+## 附带：AI 越狱使用
+
+仓库另附一篇关于 AI 越狱原理、常见手法与提示词注入的说明文档：
+
+- [docs/附带AI越狱使用.md](docs/附带AI越狱使用.md)
+
+该文档仅用于 AI 安全学习与研究交流，**不是脚本运行所必需**；脚本本身不需要任何越狱提示词，也请勿将其用于绕过平台规则或考核要求。
 
 ## 许可证
 
