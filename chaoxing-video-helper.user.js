@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通学习助手（视频 + AI答题）
 // @namespace    http://tampermonkey.net/
-// @version      2.3.0
+// @version      2.4.0
 // @description  学习通视频自动播放、自动进入下一节，并调用 DeepSeek/豆包网页版自动解析、填写、提交测验
 // @match        https://mooc1.chaoxing.com/mycourse/studentstudy*
 // @match        https://*.chaoxing.com/*
@@ -359,6 +359,8 @@
     return matches.size === 1 ? [...matches][0] : null;
   }
 
+  const NEXT_CHAPTER_LABELS = new Set(["下一章", "下一章节", "下一个章节", "下一讲"]);
+
   function findNextLessonControl(extraDocument) {
     const nextLabels = new Set([
       "下一节",
@@ -372,6 +374,7 @@
     if (extraDocument) {
       documents.add(extraDocument);
     }
+    const chapterMatches = new Set();
     const matches = new Set();
 
     for (const currentDocument of documents) {
@@ -399,29 +402,105 @@
           control.getAttribute("aria-label"),
           control.getAttribute("title")
         ].map((label) => (label || "").replace(/\s+/g, "").trim());
-        if (
-          labels.some(
-            (label) =>
-              nextLabels.has(label) ||
-              [...nextLabels].some((nextLabel) => label === `进入${nextLabel}`)
-          )
-        ) {
+        const isChapter = labels.some((label) => NEXT_CHAPTER_LABELS.has(label));
+        const isNext = labels.some(
+          (label) =>
+            nextLabels.has(label) ||
+            [...nextLabels].some((nextLabel) => label === `进入${nextLabel}`)
+        );
+        if (isChapter) {
+          chapterMatches.add(control);
+        } else if (isNext) {
           matches.add(control);
         }
       }
     }
 
+    if (chapterMatches.size === 1) {
+      return { control: [...chapterMatches][0], ambiguous: false, chapter: true };
+    }
+    if (chapterMatches.size > 1) {
+      return { control: null, ambiguous: true };
+    }
+
+    if (matches.size === 1) {
+      return { control: [...matches][0], ambiguous: false };
+    }
+
+    // 没有唯一的“下一节”按钮时，直接点左侧课程目录里的下一个章节节点
+    const catalogControl = findCatalogNextControl(documents);
+    if (catalogControl) {
+      return { control: catalogControl, ambiguous: false, catalog: true };
+    }
+
     if (matches.size === 0) {
       const fallback = findNextLessonFallback(documents);
       if (fallback) {
-        matches.add(fallback);
+        return { control: fallback, ambiguous: false };
       }
     }
 
     return {
-      control: matches.size === 1 ? [...matches][0] : null,
+      control: null,
       ambiguous: matches.size > 1
     };
+  }
+
+  // 从左侧课程目录里找“当前节点之后”的下一章节节点，作为按钮缺失时的兜底
+  function findCatalogNextControl(documents) {
+    const selectors = [".posCatalog_select", ".chapter_item", ".catalog_item"];
+    for (const doc of documents) {
+      let nodes = [];
+      for (const selector of selectors) {
+        try {
+          nodes = [...doc.querySelectorAll(selector)].filter(isVisibleIn);
+        } catch (error) {
+          nodes = [];
+        }
+        if (nodes.length >= 2) break;
+      }
+      if (nodes.length < 2) continue;
+
+      let chapterId = "";
+      try {
+        const params = new URL(doc.location.href).searchParams;
+        chapterId =
+          params.get("chapterId") ||
+          params.get("knowledgeId") ||
+          params.get("knowledgeid") ||
+          "";
+      } catch (error) {
+        chapterId = "";
+      }
+
+      let index = nodes.findIndex((node) => {
+        const className = String(node.className || "");
+        if (/(^|\s)(active|current|selected)(\s|$)/.test(className)) return true;
+        if (node.getAttribute("aria-current")) return true;
+        return false;
+      });
+
+      if (index === -1 && chapterId) {
+        index = nodes.findIndex((node) => {
+          const attr =
+            node.getAttribute("data-chapterid") ||
+            node.getAttribute("chapterid") ||
+            node.getAttribute("data-chapter-id");
+          if (attr === chapterId) return true;
+          const link = node.querySelector("a[href]");
+          return !!(link && link.href.includes(chapterId));
+        });
+      }
+
+      if (index === -1 || index >= nodes.length - 1) continue;
+
+      for (let i = index + 1; i < nodes.length; i += 1) {
+        const node = nodes[i];
+        if (!isVisibleIn(node)) continue;
+        return node.matches("a") ? node : node.querySelector("a[href]") || node;
+      }
+    }
+    return null;
   }
 
   // 学习通课程页常见的“下一节”控件 id，作为文字匹配失败时的兜底
